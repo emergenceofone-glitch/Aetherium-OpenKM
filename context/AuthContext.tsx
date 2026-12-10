@@ -12,6 +12,7 @@ export interface UserProfile {
 export interface AuthContextType {
   user: UserProfile | null;
   token: string | null;
+  tokenExpiresAt: number | null;
   isLoading: boolean;
   isAuthenticated: boolean;
   error: string | null;
@@ -22,22 +23,48 @@ export interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+// Least-privilege scopes: identity + send + draft creation only (no mailbox read/modify)
 const GMAIL_SCOPES = [
   'email',
   'profile',
   'https://www.googleapis.com/auth/gmail.send',
   'https://www.googleapis.com/auth/gmail.compose',
-  'https://www.googleapis.com/auth/gmail.modify',
-  'https://mail.google.com/',
 ].join(' ');
+
+interface GoogleTokenResponse {
+  error?: string;
+  error_description?: string;
+  access_token?: string;
+  expires_in?: number;
+}
+
+interface GoogleOAuth2Client {
+  requestAccessToken: (opts?: { prompt?: string }) => void;
+}
+
+interface GoogleWindow {
+  google?: {
+    accounts?: {
+      oauth2?: {
+        initTokenClient: (config: {
+          client_id: string;
+          scope: string;
+          callback: (response: GoogleTokenResponse) => void;
+          error_callback?: (err: { message?: string }) => void;
+        }) => GoogleOAuth2Client;
+        revoke?: (token: string, done: () => void) => void;
+      };
+    };
+  };
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [token, setToken] = useState<string | null>(null);
+  const [tokenExpiresAt, setTokenExpiresAt] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Fetch Google User Profile using OAuth access token
   const fetchUserInfo = async (accessToken: string) => {
     try {
       const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
@@ -51,17 +78,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           picture: data.picture,
         });
       }
-    } catch (e) {
-      console.warn('Failed to fetch user profile from Google userinfo API:', e);
+    } catch {
+      console.warn('Failed to fetch user profile from Google userinfo API');
     }
   };
 
-  // Check initial authentication state
   useEffect(() => {
     const unsubscribe = initAuth(
-      async (firebaseUser, accessToken) => {
-        if (accessToken) {
+      async (firebaseUser, accessToken, expiresAt) => {
+        if (accessToken && Date.now() < expiresAt) {
           setToken(accessToken);
+          setTokenExpiresAt(expiresAt);
           if (firebaseUser) {
             setUser({
               email: firebaseUser.email || undefined,
@@ -76,15 +103,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       () => {
         setToken(null);
+        setTokenExpiresAt(null);
         setUser(null);
         setIsLoading(false);
       }
     );
 
-    // Safety timeout in case auth listener doesn't fire immediately
     const timer = setTimeout(() => {
       setIsLoading(false);
-    }, 1500);
+    }, 1200);
 
     return () => {
       unsubscribe();
@@ -92,21 +119,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Automatically clear expired in-memory access tokens
+  useEffect(() => {
+    if (!token || !tokenExpiresAt) return;
+    const remainingMs = tokenExpiresAt - Date.now();
+    if (remainingMs <= 0) {
+      setToken(null);
+      setTokenExpiresAt(null);
+      setUser(null);
+      return;
+    }
+
+    const expiryTimer = setTimeout(() => {
+      setToken(null);
+      setTokenExpiresAt(null);
+      setError('Google session expired. Please sign in again when ready to send.');
+    }, remainingMs);
+
+    return () => clearTimeout(expiryTimer);
+  }, [token, tokenExpiresAt]);
+
   const signIn = useCallback(async () => {
     setIsLoading(true);
     setError(null);
 
     const clientId = process.env.NEXT_PUBLIC_OAUTH_CLIENT_ID;
+    const gWindow = typeof window !== 'undefined' ? (window as unknown as GoogleWindow) : null;
 
-    // Prefer Google Identity Services (GSI) initTokenClient if client_id is present
-    if (typeof window !== 'undefined' && (window as any).google?.accounts?.oauth2 && clientId) {
+    if (gWindow?.google?.accounts?.oauth2 && clientId) {
       return new Promise<void>((resolve, reject) => {
         try {
-          const client = (window as any).google.accounts.oauth2.initTokenClient({
+          const client = gWindow.google!.accounts!.oauth2!.initTokenClient({
             client_id: clientId,
             scope: GMAIL_SCOPES,
-            callback: async (response: any) => {
-              if (response.error !== undefined) {
+            callback: async (response: GoogleTokenResponse) => {
+              if (response.error !== undefined || !response.access_token) {
                 const errMsg = response.error_description || response.error || 'Authentication canceled or failed';
                 setError(errMsg);
                 setIsLoading(false);
@@ -114,13 +161,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 return;
               }
 
-              const accessToken = response.access_token;
-              setToken(accessToken);
-              await fetchUserInfo(accessToken);
+              const ttlMs = Math.max(60, Number(response.expires_in || 3500) - 60) * 1000;
+              setToken(response.access_token);
+              setTokenExpiresAt(Date.now() + ttlMs);
+              await fetchUserInfo(response.access_token);
               setIsLoading(false);
               resolve();
             },
-            error_callback: (err: any) => {
+            error_callback: (err) => {
               const errMsg = err?.message || 'Google Identity Services prompt failed';
               setError(errMsg);
               setIsLoading(false);
@@ -129,13 +177,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           });
 
           client.requestAccessToken({ prompt: 'consent' });
-        } catch (gsiErr: any) {
-          console.warn('GSI invocation error, falling back to Firebase Auth:', gsiErr);
-          // Fallback to Firebase Google Sign In
+        } catch {
           googleSignIn()
             .then(async (res) => {
               if (res?.accessToken) {
                 setToken(res.accessToken);
+                setTokenExpiresAt(res.expiresAt);
                 if (res.user) {
                   setUser({
                     email: res.user.email || undefined,
@@ -149,8 +196,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               setIsLoading(false);
               resolve();
             })
-            .catch((err: any) => {
-              setError(err?.message || 'Sign in failed');
+            .catch((err: unknown) => {
+              const message = err instanceof Error ? err.message : 'Sign in failed';
+              setError(message);
               setIsLoading(false);
               reject(err);
             });
@@ -158,11 +206,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     }
 
-    // Fallback if GSI script is still loading or clientId is not yet configured
     try {
       const result = await googleSignIn();
       if (result?.accessToken) {
         setToken(result.accessToken);
+        setTokenExpiresAt(result.expiresAt);
         if (result.user) {
           setUser({
             email: result.user.email || undefined,
@@ -173,9 +221,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           await fetchUserInfo(result.accessToken);
         }
       }
-    } catch (err: any) {
-      console.error('Sign in failed:', err);
-      setError(err?.message || 'Sign in encountered an error. Please try again.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Sign in encountered an error. Please try again.';
+      setError(message);
       throw err;
     } finally {
       setIsLoading(false);
@@ -185,22 +233,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     setIsLoading(true);
     setError(null);
+    const activeToken = token;
+    setToken(null);
+    setTokenExpiresAt(null);
+    setUser(null);
+
     try {
       await firebaseLogout();
-      // Revoke GSI token if available
-      if (token && typeof window !== 'undefined' && (window as any).google?.accounts?.oauth2?.revoke) {
+      const gWindow = typeof window !== 'undefined' ? (window as unknown as GoogleWindow) : null;
+      if (activeToken && gWindow?.google?.accounts?.oauth2?.revoke) {
         try {
-          (window as any).google.accounts.oauth2.revoke(token, () => {
-            console.log('Google token revoked');
-          });
-        } catch (e) {
-          console.warn('Revoke warning:', e);
+          gWindow.google.accounts.oauth2.revoke(activeToken, () => {});
+        } catch {
+          // Ignore revoke failures on already-expired tokens
         }
       }
-      setToken(null);
-      setUser(null);
-    } catch (err: any) {
-      console.warn('Sign out warning:', err);
+    } catch {
+      console.warn('Sign out cleanup warning');
     } finally {
       setIsLoading(false);
     }
@@ -210,13 +259,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setError(null);
   }, []);
 
+  const hasValidToken = Boolean(token && (!tokenExpiresAt || Date.now() < tokenExpiresAt));
+
   return (
     <AuthContext.Provider
       value={{
         user,
-        token,
+        token: hasValidToken ? token : null,
+        tokenExpiresAt,
         isLoading,
-        isAuthenticated: !!token,
+        isAuthenticated: hasValidToken,
         error,
         signIn,
         signOut,

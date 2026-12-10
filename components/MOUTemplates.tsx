@@ -1,14 +1,21 @@
 'use client';
 
-import React from 'react';
-import { Target, Shield, Clock, FileText, CheckCircle, MapPin } from 'lucide-react';
+import React, { useState } from 'react';
+import { CheckCircle } from 'lucide-react';
 
 export default function MOUTemplates() {
-  const handleCopy = (id: string) => {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopy = async (id: string) => {
     const el = document.getElementById(id);
     if (!el) return;
-    navigator.clipboard.writeText(el.innerText);
-    alert('Document text copied to clipboard!');
+    try {
+      await navigator.clipboard.writeText(el.innerText);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2500);
+    } catch {
+      setCopiedId(null);
+    }
   };
 
   return (
@@ -146,7 +153,9 @@ export default function MOUTemplates() {
             </div>
             <div className="px-6 md:px-8 py-4 bg-[#F7F8F5] border-t border-[#cbd5e1] flex items-center justify-between">
               <div className="text-[11px] text-[#6B7E93] font-medium">Annex: Insurance Cert PL R5M + Battery Fire SOP</div>
-              <button onClick={() => handleCopy('checkers-mou')} className="text-[12px] font-bold text-[#3F5B75] hover:underline cursor-pointer">Copy Text</button>
+              <button onClick={() => handleCopy('checkers-mou')} className="text-[12px] font-bold text-[#3F5B75] hover:underline cursor-pointer">
+                {copiedId === 'checkers-mou' ? 'Copied to clipboard' : 'Copy Text'}
+              </button>
             </div>
           </article>
 
@@ -255,7 +264,9 @@ export default function MOUTemplates() {
             </div>
             <div className="px-6 md:px-8 py-4 bg-[#F4F8F7] border-t border-[#cbd5e1] flex items-center justify-between">
               <div className="text-[11px] text-[#6B7E93] font-medium">Annex: Equipment Journal QR • Mesh Uptime • TCO Model</div>
-              <button onClick={() => handleCopy('city-mou')} className="text-[12px] font-bold text-[#16726E] hover:underline cursor-pointer">Copy Text</button>
+              <button onClick={() => handleCopy('city-mou')} className="text-[12px] font-bold text-[#16726E] hover:underline cursor-pointer">
+                {copiedId === 'city-mou' ? 'Copied to clipboard' : 'Copy Text'}
+              </button>
             </div>
           </article>
         </div>

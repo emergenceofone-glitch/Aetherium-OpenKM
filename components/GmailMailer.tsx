@@ -1,16 +1,26 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Mail, Send, FileEdit, CheckCircle2, AlertCircle, RefreshCw, KeyRound, UserCheck, Sparkles, LogOut } from 'lucide-react';
+import {
+  Mail,
+  Send,
+  FileEdit,
+  CheckCircle2,
+  AlertCircle,
+  RefreshCw,
+  KeyRound,
+  UserCheck,
+  ShieldCheck,
+} from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { sendGmailMessage, createGmailDraft } from '@/lib/gmailService';
+import { sendGmailMessage, createGmailDraft, GmailSendResponse } from '@/lib/gmailService';
 
 interface GmailMailerProps {
   initialRecipient?: string;
   initialSubject?: string;
   initialBody?: string;
   senderName?: string;
-  onSent?: (result: any) => void;
+  onSent?: (result: GmailSendResponse) => void;
 }
 
 export default function GmailMailer({
@@ -30,28 +40,33 @@ export default function GmailMailer({
   const { user, token, isAuthenticated, isLoading: isAuthLoading, signIn, signOut } = useAuth();
   const [isSending, setIsSending] = useState(false);
   const [isDrafting, setIsDrafting] = useState(false);
+  const [confirmingSend, setConfirmingSend] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   const handleSignIn = async () => {
     setStatusMessage(null);
     try {
       await signIn();
-      setStatusMessage({ type: 'success', text: 'Connected to Google Identity Services successfully.' });
-    } catch (err: any) {
-      console.warn('Gmail Auth Error:', err);
+      setStatusMessage({
+        type: 'success',
+        text: 'Connected with send and draft permissions only (no mailbox read access).',
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to authenticate. Please allow popups and retry.';
       setStatusMessage({
         type: 'error',
-        text: err?.message || 'Failed to authenticate. Please allow popups and retry.',
+        text: msg,
       });
     }
   };
 
   const handleSignOut = async () => {
+    setConfirmingSend(false);
     await signOut();
-    setStatusMessage({ type: 'info', text: 'Disconnected from Google account.' });
+    setStatusMessage({ type: 'info', text: 'Disconnected from Google account and cleared session token.' });
   };
 
-  const handleSendMessage = async () => {
+  const handleRequestSend = async () => {
     if (!token) {
       await handleSignIn();
       return;
@@ -60,7 +75,22 @@ export default function GmailMailer({
       setStatusMessage({ type: 'error', text: 'Please enter a valid recipient email address.' });
       return;
     }
+    if (!subject.trim() || !body.trim()) {
+      setStatusMessage({ type: 'error', text: 'Subject and message body are required before sending.' });
+      return;
+    }
+    setStatusMessage(null);
+    setConfirmingSend(true);
+  };
 
+  const handleConfirmSend = async () => {
+    if (!token) {
+      setConfirmingSend(false);
+      setStatusMessage({ type: 'error', text: 'Session expired. Please reconnect your Google account.' });
+      return;
+    }
+
+    setConfirmingSend(false);
     setIsSending(true);
     setStatusMessage(null);
 
@@ -76,15 +106,18 @@ export default function GmailMailer({
 
       setStatusMessage({
         type: 'success',
-        text: `Proposal email successfully dispatched via Gmail API (Message ID: ${res.id.slice(0, 10)}...)`,
+        text: `Proposal email dispatched via Gmail API (Message ID: ${res.id.slice(0, 10)}...)`,
       });
 
       if (onSent) onSent(res);
-    } catch (err: any) {
-      console.error('Failed to send email:', err);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Error communicating with Gmail API. Re-authentication may be required.';
       setStatusMessage({
         type: 'error',
-        text: err?.message || 'Error communicating with Gmail API. Re-authentication may be required.',
+        text: msg,
       });
     } finally {
       setIsSending(false);
@@ -94,6 +127,10 @@ export default function GmailMailer({
   const handleCreateDraft = async () => {
     if (!token) {
       await handleSignIn();
+      return;
+    }
+    if (!recipient.trim() || !recipient.includes('@')) {
+      setStatusMessage({ type: 'error', text: 'Please enter a valid recipient email address.' });
       return;
     }
 
@@ -112,13 +149,13 @@ export default function GmailMailer({
 
       setStatusMessage({
         type: 'success',
-        text: `Draft created in your Gmail account (Draft ID: ${res.id.slice(0, 10)}...)`,
+        text: `Draft saved to your Gmail account (Draft ID: ${res.id.slice(0, 10)}...)`,
       });
-    } catch (err: any) {
-      console.error('Failed to create draft:', err);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to save draft in Gmail.';
       setStatusMessage({
         type: 'error',
-        text: err?.message || 'Failed to save draft in Gmail.',
+        text: msg,
       });
     } finally {
       setIsDrafting(false);
@@ -135,22 +172,22 @@ export default function GmailMailer({
           </div>
           <div>
             <div className="text-[13px] font-bold tracking-tight">Gmail API Partnership Dispatcher</div>
-            <div className="text-[10px] text-[#94a3b8] font-mono">Direct RFC 2822 REST Delivery</div>
+            <div className="text-[11px] text-[#94a3b8]">Send &amp; draft scopes only · In-memory session token</div>
           </div>
         </div>
 
         {/* Auth Status & Trigger */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-3">
           {isAuthenticated ? (
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#065f46]/40 text-[#34d399] border border-[#059669]">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#34d399]">
                 <UserCheck className="w-3.5 h-3.5" />
                 {user?.email || 'Authorized'}
               </span>
               <button
                 type="button"
                 onClick={handleSignOut}
-                className="text-[11px] font-mono text-[#94a3b8] hover:text-white underline cursor-pointer"
+                className="text-[11px] font-mono text-[#94a3b8] hover:text-white underline cursor-pointer whitespace-nowrap"
               >
                 Disconnect
               </button>
@@ -160,7 +197,7 @@ export default function GmailMailer({
               type="button"
               onClick={handleSignIn}
               disabled={isAuthLoading}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold bg-[#2563eb] hover:bg-[#1d4ed8] text-white shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold bg-[#2563eb] hover:bg-[#1d4ed8] text-white shadow-sm transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               {isAuthLoading ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -200,11 +237,39 @@ export default function GmailMailer({
         </div>
       )}
 
+      {/* Explicit confirmation banner before sending email */}
+      {confirmingSend && (
+        <div className="px-5 py-3.5 bg-[#fffbeb] border-b border-[#fde68a] text-[#92400e] flex flex-wrap items-center justify-between gap-3">
+          <div className="text-[12px] space-y-0.5">
+            <div className="font-semibold text-[#78350f]">Confirm outgoing Gmail dispatch</div>
+            <div>
+              Send email to <span className="font-mono font-semibold">{recipient.trim()}</span> with subject &ldquo;{subject.trim()}&rdquo;?
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmingSend(false)}
+              className="px-3 py-1.5 rounded-lg text-[12px] font-medium bg-white border border-[#fcd34d] text-[#78350f] hover:bg-[#fef3c7] cursor-pointer whitespace-nowrap"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmSend}
+              className="px-3.5 py-1.5 rounded-lg text-[12px] font-semibold bg-[#005C99] hover:bg-[#00487a] text-white cursor-pointer whitespace-nowrap"
+            >
+              Confirm &amp; Send
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Mailer Form Body */}
       <div className="p-5 space-y-4 text-[12px]">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div>
-            <label className="block font-mono text-[10px] text-[#64748b] uppercase tracking-wider mb-1">
+            <label className="block font-mono text-[11px] text-[#64748b] mb-1">
               To (Recipient Email)
             </label>
             <input
@@ -216,7 +281,7 @@ export default function GmailMailer({
             />
           </div>
           <div>
-            <label className="block font-mono text-[10px] text-[#64748b] uppercase tracking-wider mb-1">
+            <label className="block font-mono text-[11px] text-[#64748b] mb-1">
               Subject Line
             </label>
             <input
@@ -230,10 +295,10 @@ export default function GmailMailer({
 
         <div>
           <div className="flex justify-between items-center mb-1">
-            <label className="font-mono text-[10px] text-[#64748b] uppercase tracking-wider">
+            <label className="font-mono text-[11px] text-[#64748b]">
               Email Proposal Body (Plaintext RFC 2822)
             </label>
-            <span className="text-[10px] font-mono text-[#94a3b8]">{body.length} characters</span>
+            <span className="text-[11px] font-mono tabular-nums text-[#94a3b8]">{body.length} characters</span>
           </div>
           <textarea
             value={body}
@@ -246,8 +311,8 @@ export default function GmailMailer({
         {/* Action Controls */}
         <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-[#f1f5f9]">
           <div className="flex items-center gap-1.5 text-[11px] text-[#64748b]">
-            <Sparkles className="w-3.5 h-3.5 text-[#005C99]" />
-            <span>Transmits directly via user&apos;s authenticated Google Workspace session.</span>
+            <ShieldCheck className="w-3.5 h-3.5 text-[#005C99]" />
+            <span>Least-privilege session: sends or saves drafts only when you confirm.</span>
           </div>
 
           <div className="flex items-center gap-2">
@@ -255,7 +320,7 @@ export default function GmailMailer({
               type="button"
               onClick={handleCreateDraft}
               disabled={!token || isDrafting || isSending}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[12px] font-medium bg-[#f1f5f9] hover:bg-[#e2e8f0] text-[#334155] border border-[#cbd5e1] transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[12px] font-medium bg-[#f1f5f9] hover:bg-[#e2e8f0] text-[#334155] border border-[#cbd5e1] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               {isDrafting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <FileEdit className="w-3.5 h-3.5" />}
               {isDrafting ? 'Saving...' : 'Save as Gmail Draft'}
@@ -263,9 +328,9 @@ export default function GmailMailer({
 
             <button
               type="button"
-              onClick={handleSendMessage}
+              onClick={handleRequestSend}
               disabled={!token || isSending || isDrafting}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[12px] font-bold bg-[#005C99] hover:bg-[#00487a] text-white shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[12px] font-bold bg-[#005C99] hover:bg-[#00487a] text-white shadow-sm transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               {isSending ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
               {isSending ? 'Sending via Gmail...' : 'Send Proposal Now'}

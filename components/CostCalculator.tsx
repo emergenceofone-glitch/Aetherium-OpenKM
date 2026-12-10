@@ -49,7 +49,9 @@ export default function CostCalculator() {
   const [currentDiesel, setCurrentDiesel] = useState<number>(23.40);
   const [availability, setAvailability] = useState<number>(1.0);
   const [loadingFuel, setLoadingFuel] = useState<boolean>(false);
-  const [fuelSourceInfo, setFuelSourceInfo] = useState<string>('DMRE Weekly Index');
+  const [fuelSourceInfo, setFuelSourceInfo] = useState<string>(
+    'Reference baseline (sample R23.40/L · adjust slider for current pump price)'
+  );
 
   useEffect(() => {
     async function fetchFuel() {
@@ -60,11 +62,17 @@ export default function CostCalculator() {
           const data = await res.json();
           if (data.current_diesel) {
             setCurrentDiesel(data.current_diesel);
-            setFuelSourceInfo(data.source || 'Live DMRE API');
+            if (data.is_sample_data) {
+              setFuelSourceInfo(
+                `Reference baseline (sample R${Number(data.current_diesel).toFixed(2)}/L as of ${data.reference_date || 'baseline'} · adjust slider manually)`
+              );
+            } else {
+              setFuelSourceInfo(data.source || 'Fuel Baseline API');
+            }
           }
         }
       } catch {
-        // Fallback to default
+        // Keep local reference default
       } finally {
         setLoadingFuel(false);
       }
@@ -193,9 +201,13 @@ export default function CostCalculator() {
                 onChange={(e) => setCurrentDiesel(parseFloat(e.target.value))}
                 className="w-full h-1.5 bg-[#e2e8f0] rounded-lg appearance-none cursor-pointer accent-[#b45309]"
               />
-              <div className="flex justify-between text-[9px] font-mono text-[#94a3b8] mt-1">
+              <div className="flex justify-between text-[10px] font-mono tabular-nums text-[#64748b] mt-1">
                 <span>Baseline: R21.50</span>
                 <span>Index: {(currentDiesel / BASELINE_DIESEL).toFixed(3)}x</span>
+              </div>
+              <div className="text-[11px] text-[#64748b] mt-1.5 flex items-center gap-1.5">
+                <Info className="w-3.5 h-3.5 text-[#b45309] shrink-0" />
+                <span>{loadingFuel ? 'Loading reference baseline...' : fuelSourceInfo}</span>
               </div>
             </div>
 
